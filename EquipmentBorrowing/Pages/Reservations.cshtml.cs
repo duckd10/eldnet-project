@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using EquipmentBorrowing.Data;
 using EquipmentBorrowing.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -7,6 +8,16 @@ using Microsoft.EntityFrameworkCore;
 
 namespace EquipmentBorrowing.Pages;
 
+public class ReservationInput
+{
+    [Required] public int EquipmentId { get; set; }
+    [Required, StringLength(120)] public string RequesterName { get; set; } = "";
+    [Required, EmailAddress, StringLength(180)] public string RequesterEmail { get; set; } = "";
+    [Required] public DateTime StartOn { get; set; }
+    [Required] public DateTime EndOn { get; set; }
+    [Required, StringLength(250)] public string Purpose { get; set; } = "";
+}
+
 [Authorize(Policy = "DeskStaff")]
 public class ReservationsModel(ApplicationDbContext db) : PageModel
 {
@@ -14,7 +25,7 @@ public class ReservationsModel(ApplicationDbContext db) : PageModel
     public List<Reservation> Reservations { get; private set; } = [];
     public List<MaintenanceRecord> Maintenance { get; private set; } = [];
 
-    [BindProperty] public Reservation NewReservation { get; set; } = new() { StartOn = DateTime.Today, EndOn = DateTime.Today.AddDays(1) };
+    [BindProperty] public ReservationInput NewReservation { get; set; } = new() { StartOn = DateTime.Today, EndOn = DateTime.Today.AddDays(1) };
     [BindProperty] public int SelectedEquipmentId { get; set; }
     [BindProperty] public string Issue { get; set; } = "";
     [BindProperty] public string Priority { get; set; } = "Medium";
@@ -23,16 +34,36 @@ public class ReservationsModel(ApplicationDbContext db) : PageModel
 
     public async Task<IActionResult> OnPostCreateAsync()
     {
+        NewReservation.RequesterName = (NewReservation.RequesterName ?? "").Trim();
+        NewReservation.RequesterEmail = (NewReservation.RequesterEmail ?? "").Trim();
+        NewReservation.Purpose = (NewReservation.Purpose ?? "").Trim();
+        ModelState.Clear();
+        if (NewReservation.EquipmentId <= 0) ModelState.AddModelError("NewReservation.EquipmentId", "Select equipment.");
+        if (string.IsNullOrWhiteSpace(NewReservation.RequesterName)) ModelState.AddModelError("NewReservation.RequesterName", "Enter the requester name.");
+        if (string.IsNullOrWhiteSpace(NewReservation.RequesterEmail) || !new EmailAddressAttribute().IsValid(NewReservation.RequesterEmail)) ModelState.AddModelError("NewReservation.RequesterEmail", "Enter a valid email address.");
+        if (string.IsNullOrWhiteSpace(NewReservation.Purpose)) ModelState.AddModelError("NewReservation.Purpose", "Enter the purpose of the reservation.");
         if (NewReservation.EndOn.Date < NewReservation.StartOn.Date || NewReservation.StartOn.Date < DateTime.Today)
         {
             ModelState.AddModelError("NewReservation.StartOn", "Reservation dates must be today or later, and the end date cannot be before the start date.");
         }
+        if (!await db.Equipment.AnyAsync(x => x.Id == NewReservation.EquipmentId))
+        {
+            ModelState.AddModelError("NewReservation.EquipmentId", "Select a valid equipment item.");
+        }
         var conflict = await db.Reservations.AnyAsync(x => x.EquipmentId == NewReservation.EquipmentId && x.Status == ReservationStatus.Approved && x.StartOn < NewReservation.EndOn && NewReservation.StartOn < x.EndOn);
         if (conflict) ModelState.AddModelError("NewReservation.EquipmentId", "This equipment is already reserved for those dates.");
         if (!ModelState.IsValid) { await LoadAsync(); return Page(); }
-        NewReservation.Status = ReservationStatus.Pending;
-        NewReservation.CreatedOn = DateTime.UtcNow;
-        db.Reservations.Add(NewReservation);
+        db.Reservations.Add(new Reservation
+        {
+            EquipmentId = NewReservation.EquipmentId,
+            RequesterName = NewReservation.RequesterName,
+            RequesterEmail = NewReservation.RequesterEmail,
+            StartOn = NewReservation.StartOn.Date,
+            EndOn = NewReservation.EndOn.Date,
+            Purpose = NewReservation.Purpose,
+            Status = ReservationStatus.Pending,
+            CreatedOn = DateTime.UtcNow
+        });
         await db.SaveChangesAsync();
         return RedirectToPage();
     }
